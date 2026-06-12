@@ -748,6 +748,13 @@ func (c *baseClient) initConn(ctx context.Context, cn *pool.Conn) error {
 		}
 	}
 
+	if c.opt.CapaRedirect {
+		if initErr = conn.Do(ctx, "CLIENT", "CAPA", "redirect").Err(); initErr != nil {
+			cn.GetStateMachine().Transition(pool.StateClosed)
+			return fmt.Errorf("failed to enable CAPA redirect: %w", initErr)
+		}
+	}
+
 	if !c.opt.DisableIdentity && !c.opt.DisableIndentity {
 		libName := ""
 		libVer := Version()
@@ -839,13 +846,27 @@ func (c *baseClient) process(ctx context.Context, cmd Cmder) error {
 
 	var lastErr error
 	totalAttempts := 0
-	for attempt := 0; attempt <= c.opt.MaxRetries; attempt++ {
+	redirected := false
+	redirectBudget := 0
+	for attempt := 0; attempt <= c.opt.MaxRetries+redirectBudget; attempt++ {
 		totalAttempts++
 		attempt := attempt
 
 		retry, cn, err := c._process(ctx, cmd, attempt)
 		if cn != nil {
 			lastConn = cn
+		}
+		if err != nil && c.opt.CapaRedirect && !redirected && !cmd.NoRetry() {
+			if addr, ok := redirectAddr(err); ok {
+				if updateErr := c.updatePrimaryAddr(ctx, addr); updateErr != nil {
+					err = updateErr
+				} else {
+					redirected = true
+					redirectBudget = 1
+					lastErr = err
+					continue
+				}
+			}
 		}
 		// Don't retry if command explicitly disables retries (e.g., RawWriteToCmd
 		// which writes directly to an io.Writer and cannot undo partial writes)
@@ -881,6 +902,35 @@ func (c *baseClient) process(ctx context.Context, cmd Cmder) error {
 	}
 
 	return lastErr
+}
+
+func redirectAddr(err error) (string, bool) {
+	var redirectErr *proto.RedirectError
+	if errors.As(err, &redirectErr) && redirectErr.Addr() != "" {
+		return redirectErr.Addr(), true
+	}
+	return "", false
+}
+
+func (c *baseClient) updatePrimaryAddr(ctx context.Context, addr string) error {
+	if c.opt.Network == "unix" {
+		return fmt.Errorf("redis: CAPA redirect is not supported with unix sockets")
+	}
+	if _, _, err := net.SplitHostPort(addr); err != nil {
+		return fmt.Errorf("redis: invalid CAPA redirect address %q: %w", addr, err)
+	}
+
+	c.optLock.Lock()
+	c.opt.Addr = addr
+	c.opt.NodeAddress = addr
+	c.optLock.Unlock()
+
+	if connPool, ok := c.connPool.(*pool.ConnPool); ok {
+		return connPool.Filter(func(*pool.Conn) bool {
+			return true
+		})
+	}
+	return nil
 }
 
 // classifyCommandError classifies an error for metrics reporting.

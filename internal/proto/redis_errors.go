@@ -84,6 +84,29 @@ func NewAskError(msg string, addr string) *AskError {
 	return &AskError{msg: msg, addr: addr}
 }
 
+// RedirectError is returned by servers when CLIENT CAPA
+// redirect is enabled and the client should retry against the primary.
+type RedirectError struct {
+	msg  string
+	addr string
+}
+
+func (e *RedirectError) Error() string {
+	return e.msg
+}
+
+func (e *RedirectError) RedisError() {}
+
+// Addr returns the primary address from the REDIRECT error.
+func (e *RedirectError) Addr() string {
+	return e.addr
+}
+
+// NewRedirectError creates a new RedirectError with the given message and address.
+func NewRedirectError(msg string, addr string) *RedirectError {
+	return &RedirectError{msg: msg, addr: addr}
+}
+
 // ClusterDownError is returned when the cluster is down.
 type ClusterDownError struct {
 	msg string
@@ -248,6 +271,9 @@ func parseTypedRedisError(msg string) error {
 		// Extract address from "ASK <slot> <addr>"
 		addr := extractAddr(msg)
 		return NewAskError(msg, addr)
+	case strings.HasPrefix(msg, "REDIRECT "):
+		addr := extractAddr(msg)
+		return NewRedirectError(msg, addr)
 	case strings.HasPrefix(msg, "CLUSTERDOWN "):
 		return NewClusterDownError(msg)
 	case strings.HasPrefix(msg, "TRYAGAIN "):
@@ -270,6 +296,22 @@ func parseTypedRedisError(msg string) error {
 		// Return generic RedisError for unknown error types
 		return RedisError(msg)
 	}
+}
+
+// IsRedirectError checks if an error is a RedirectError, even if wrapped.
+func IsRedirectError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var redirectErr *RedirectError
+	if errors.As(err, &redirectErr) {
+		return true
+	}
+	var redisErr RedisError
+	if errors.As(err, &redisErr) && strings.HasPrefix(redisErr.Error(), "REDIRECT ") {
+		return true
+	}
+	return strings.HasPrefix(err.Error(), "REDIRECT ")
 }
 
 // extractAddr extracts the address from MOVED/ASK error messages.

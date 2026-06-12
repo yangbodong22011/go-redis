@@ -68,6 +68,11 @@ type Options struct {
 	// ClientName will execute the `CLIENT SETNAME ClientName` command for each conn.
 	ClientName string
 
+	// CapaRedirect enables server redirection.
+	// When enabled, the client declares CLIENT CAPA redirect on connect and
+	// retries a command once against the primary returned by -REDIRECT host:port.
+	CapaRedirect bool
+
 	// Dialer creates new network connection and has priority over
 	// Network and Addr options.
 	Dialer func(ctx context.Context, network, addr string) (net.Conn, error)
@@ -673,6 +678,7 @@ func setupConnParams(u *url.URL, o *Options) (*Options, error) {
 
 	o.Protocol = q.int("protocol")
 	o.ClientName = q.string("client_name")
+	o.CapaRedirect = q.bool("capa_redirect")
 	o.MaxRetries = q.int("max_retries")
 	o.MinRetryBackoff = q.duration("min_retry_backoff")
 	o.MaxRetryBackoff = q.duration("max_retry_backoff")
